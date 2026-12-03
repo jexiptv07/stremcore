@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -2798,6 +2799,9 @@ func parseFlixLatamSeasons(html string) []flixlatamSeasonInfo {
 					numStr = s[:j]
 				}
 			}
+			if numStr == "" {
+				numStr = firstMatch(ep, `(?i)#s\d+-e(\d+)`)
+			}
 			epNum, _ := strconv.Atoi(numStr)
 			if epNum <= 0 {
 				continue
@@ -2858,6 +2862,13 @@ func decodeJWTLink(token string) string {
 }
 
 func embed69AESKey(html string) []byte {
+	linkChallenge := firstMatch(html, `(?m)\b(?:const|let)\s+LINK_CHALLENGE\s*=\s*['"]([^'"]+)['"]`)
+	linkSalt := firstMatch(html, `(?m)\b(?:const|let)\s+LINK_SALT\s*=\s*['"]([^'"]+)['"]`)
+	if linkChallenge != "" && linkSalt != "" {
+		key := sha256.Sum256([]byte(linkChallenge + linkSalt))
+		return key[:]
+	}
+
 	challenge := firstMatch(html, `(?m)const\s+POW_CHALLENGE\s*=\s*['"]([^'"]+)['"]`)
 	difficultyStr := firstMatch(html, `(?m)const\s+POW_DIFFICULTY\s*=\s*(\d+)`)
 	salt := firstMatch(html, `(?m)const\s+POW_SALT\s*=\s*['"]([^'"]+)['"]`)
@@ -3033,138 +3044,92 @@ func fetchEmbed69Servers(embedURL string) []EpisodeServer {
 }
 
 func fetchFlixLatamEpisodeServers(slug string, season, episode int) []EpisodeServer {
-	u := fmt.Sprintf("%s/serie/%s/temporada/%d/capitulo/%d", flixlatamBase, slug, season, episode)
-	html, err := scrapeFlixLatam(u)
+	pageURL := flixlatamBase + "/serie/" + url.PathEscape(slug)
+	apiURL := fmt.Sprintf("%s/api/episodio/serie/%s/%d/%d", flixlatamBase, url.PathEscape(slug), season, episode)
+	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err == nil {
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Referer", pageURL)
+		req.Header.Set("Accept", "application/json")
+		if resp, requestErr := httpClient.Do(req); requestErr == nil {
+			var payload struct {
+				Success bool   `json:"success"`
+				HTML    string `json:"html"`
+			}
+			parseErr := json.NewDecoder(resp.Body).Decode(&payload)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && parseErr == nil && payload.Success {
+				if servers := parseFlixLatamPlayerServers(payload.HTML); len(servers) > 0 {
+					return servers
+				}
+			}
+		}
+	}
+	legacyURL := fmt.Sprintf("%s/temporada/%d/capitulo/%d", pageURL, season, episode)
+	html, err := scrapeFlixLatam(legacyURL)
 	if err != nil {
 		return nil
 	}
-
-	// Extract player names from the options list (e.g. "Embed69", "Moe", etc.)
-	var playerNames []string
-	optHTML := extractBetween(html, `<ul id="playerOptions">`, `</ul>`)
-	for _, part := range strings.Split(optHTML, `<li`)[1:] {
-		name := strings.TrimSpace(extractBetween(part, `<span class="title">`, `</span>`))
-		if name != "" {
-			playerNames = append(playerNames, name)
-		}
-	}
-
-	// Collect iframe sources from source-box divs.
-	// Active player uses src=; inactive players use data-src= (lazy load).
-	var iframeSrcs []string
-	for _, part := range strings.Split(html, `class="pframe source-box`)[1:] {
-		src := extractBetween(part, `<iframe src="`, `"`)
-		if src == "" {
-			src = extractBetween(part, `<iframe data-src="`, `"`)
-		}
-		if src != "" {
-			iframeSrcs = append(iframeSrcs, src)
-		}
-	}
-
-	var servers []EpisodeServer
-	id := 1
-	for i, src := range iframeSrcs {
-		src = absoluteFlixLatamPlayerURL(src)
-		name := ""
-		if i < len(playerNames) {
-			name = playerNames[i]
-		}
-
-		if strings.Contains(strings.ToLower(name), "embed69") || strings.Contains(src, "embed69.org") || strings.Contains(src, "/vidurl/") {
-			e69Servers := fetchEmbed69Servers(src)
-			for _, s := range e69Servers {
-				s.ID = id
-				servers = append(servers, s)
-				id++
-			}
-			continue
-		}
-
-		// Generic player: use player name when available, fallback to URL last segment
-		parts := strings.Split(strings.TrimRight(src, "/"), "/")
-		embedID := parts[len(parts)-1]
-		if name == "" {
-			name = embedID
-		}
-		if !isAllowedServerProvider(name, src, src) {
-			continue
-		}
-		servers = append(servers, EpisodeServer{
-			ID:        id,
-			Idioma:    "Latino",
-			Nombre:    name,
-			Calidad:   "HD",
-			PlayerURL: src,
-			URL:       src,
-			EmbedID:   embedID,
-		})
-		id++
-	}
-	return sanitizeEpisodeServers(servers)
+	return parseFlixLatamPlayerServers(html)
 }
 
 func fetchFlixLatamMovieServers(slug string) []Server {
-	html, err := scrapeFlixLatam(flixlatamBase + "/pelicula/" + slug)
+	html, err := scrapeFlixLatam(flixlatamBase + "/pelicula/" + url.PathEscape(slug))
 	if err != nil {
 		return nil
 	}
+	return movieServersFromEpisodeServers(parseFlixLatamPlayerServers(html))
+}
 
-	var playerNames []string
-	optHTML := extractBetween(html, `<ul id="playerOptions">`, `</ul>`)
-	for _, part := range strings.Split(optHTML, `<li`)[1:] {
-		name := strings.TrimSpace(extractBetween(part, `<span class="title">`, `</span>`))
+var flixLatamIframeRE = regexp.MustCompile(`(?is)<iframe\b[^>]*>`)
+
+func parseFlixLatamPlayerServers(html string) []EpisodeServer {
+	var names []string
+	options := extractBetween(html, `<ul id="playerOptions">`, "</ul>")
+	for _, option := range strings.Split(options, "<li")[1:] {
+		name := strings.TrimSpace(stripTags(extractBetween(option, `<span class="title">`, "</span>")))
 		if name != "" {
-			playerNames = append(playerNames, name)
+			names = append(names, name)
 		}
 	}
-
-	var iframeSrcs []string
-	for _, part := range strings.Split(html, `class="pframe source-box`)[1:] {
-		src := extractBetween(part, `<iframe src="`, `"`)
-		if src == "" {
-			src = extractBetween(part, `<iframe data-src="`, `"`)
-		}
-		if src != "" {
-			iframeSrcs = append(iframeSrcs, src)
-		}
+	frames := strings.Split(html, `class="pframe source-box`)[1:]
+	if len(frames) == 0 {
+		frames = []string{html}
 	}
-
-	var servers []Server
-	id := 1
-	for i, src := range iframeSrcs {
-		src = absoluteFlixLatamPlayerURL(src)
-		name := ""
-		if i < len(playerNames) {
-			name = playerNames[i]
-		}
-
-		if strings.Contains(strings.ToLower(name), "embed69") || strings.Contains(src, "embed69.org") || strings.Contains(src, "/vidurl/") {
-			for _, s := range fetchEmbed69Servers(src) {
-				servers = append(servers, Server{
-					ID: id, Idioma: s.Idioma, Nombre: s.Nombre,
-					Calidad: s.Calidad, PlayerURL: s.PlayerURL, URL: s.URL, EmbedID: s.EmbedID,
-				})
-				id++
+	var servers []EpisodeServer
+	for index, frame := range frames {
+		for _, iframe := range flixLatamIframeRE.FindAllString(frame, -1) {
+			src := attrValueInTag(iframe, "iframe", "src")
+			if src == "" || src == "about:blank" {
+				src = attrValueInTag(iframe, "iframe", "data-src")
 			}
-			continue
+			if src == "" {
+				continue
+			}
+			src = absoluteFlixLatamPlayerURL(src)
+			playerURL, err := url.Parse(src)
+			if err != nil || (playerURL.Scheme != "http" && playerURL.Scheme != "https") || playerURL.Host == "" {
+				continue
+			}
+			name := ""
+			if index < len(names) {
+				name = names[index]
+			}
+			host := strings.ToLower(playerURL.Hostname())
+			if strings.Contains(strings.ToLower(name), "embed69") || host == "embed69.org" ||
+				strings.HasSuffix(host, ".embed69.org") || strings.HasPrefix(playerURL.Path, "/vidurl/") {
+				for _, server := range fetchEmbed69Servers(src) {
+					server.ID = len(servers) + 1
+					servers = append(servers, server)
+				}
+				continue
+			}
+			if isAllowedServerProvider(name, src, src) {
+				servers = append(servers, episodeServerFromExternalURL(len(servers)+1, "Latino", name, "HD", src))
+			}
 		}
-
-		parts := strings.Split(strings.TrimRight(src, "/"), "/")
-		embedID := parts[len(parts)-1]
-		if name == "" {
-			name = embedID
-		}
-		if !isAllowedServerProvider(name, src, src) {
-			continue
-		}
-		servers = append(servers, Server{
-			ID: id, Idioma: "Latino", Nombre: name,
-			Calidad: "HD", PlayerURL: src, URL: src, EmbedID: embedID,
-		})
-		id++
 	}
-	return sanitizeMovieServers(servers)
+	return sanitizeEpisodeServers(servers)
 }
 
 func absoluteFlixLatamPlayerURL(src string) string {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -180,7 +182,10 @@ func detectJSONCatalogChanges(cfg jsonUpdateConfig) (jsonPendingChanges, *jsonCa
 	if strings.TrimSpace(cfg.YearURL) != "" {
 		yearSnapshot, yearErr := fetchFlixLatamYearSnapshot(cfg.YearURL)
 		if yearErr != nil {
-			return jsonPendingChanges{}, nil, flixMonitorState{}, yearErr
+			if len(snapshot.Episodes)+len(snapshot.Movies)+len(snapshot.Series) == 0 {
+				return jsonPendingChanges{}, nil, flixMonitorState{}, yearErr
+			}
+			log.Printf("[json-update] listado anual no disponible; se usara la portada: %v", yearErr)
 		}
 		snapshot.Movies = mergeFlixLatestItems(snapshot.Movies, yearSnapshot.Movies)
 		snapshot.Series = mergeFlixLatestItems(snapshot.Series, yearSnapshot.Series)
@@ -202,7 +207,8 @@ func detectJSONCatalogChanges(cfg jsonUpdateConfig) (jsonPendingChanges, *jsonCa
 		}
 	}
 	for _, serie := range snapshot.Series {
-		if catalog.findSeries(serie.Slug, serie.Title, serie.ReleaseDate) == nil {
+		existing := catalog.findSeries(serie.Slug, serie.Title, serie.ReleaseDate)
+		if existing == nil || !catalog.hasSeasonFiles(existing.ID) {
 			changes.Series = appendUniqueJSONItem(changes.Series, serie)
 		} else if !cfg.DryRun {
 			state.ProcessedSeries[serie.Slug] = true
@@ -219,7 +225,7 @@ func detectJSONCatalogChanges(cfg jsonUpdateConfig) (jsonPendingChanges, *jsonCa
 }
 
 func fetchFlixLatamYearSnapshot(yearURL string) (flixLatestSnapshot, error) {
-	firstPage, err := scrapeFlixLatam(yearURL)
+	firstPage, err := downloadFlixLatamYearPage(yearURL)
 	if err != nil {
 		return flixLatestSnapshot{}, fmt.Errorf("descargando listado anual %s: %w", yearURL, err)
 	}
@@ -234,6 +240,7 @@ func fetchFlixLatamYearSnapshot(yearURL string) (flixLatestSnapshot, error) {
 		snapshot.Series = mergeFlixLatestItems(snapshot.Series, parseFlixLatestSeries(pageHTML))
 	}
 	addPage(firstPage)
+	downloadedPages := 1
 
 	separator := "?"
 	if strings.Contains(yearURL, "?") {
@@ -241,20 +248,57 @@ func fetchFlixLatamYearSnapshot(yearURL string) (flixLatestSnapshot, error) {
 	}
 	for page := 2; page <= totalPages; page++ {
 		pageURL := fmt.Sprintf("%s%spage=%d", yearURL, separator, page)
-		pageHTML, pageErr := scrapeFlixLatam(pageURL)
+		pageHTML, pageErr := downloadFlixLatamYearPage(pageURL)
 		if pageErr != nil {
-			return flixLatestSnapshot{}, fmt.Errorf("descargando pagina anual %d/%d: %w", page, totalPages, pageErr)
+			log.Printf("[json-update] pagina anual %d/%d omitida (%s): %v", page, totalPages, pageURL, pageErr)
+			continue
 		}
 		addPage(pageHTML)
+		downloadedPages++
 	}
 
 	log.Printf(
-		"[json-update] listado anual: paginas=%d peliculas=%d series=%d",
+		"[json-update] listado anual: paginas=%d/%d peliculas=%d series=%d",
+		downloadedPages,
 		totalPages,
 		len(snapshot.Movies),
 		len(snapshot.Series),
 	)
 	return snapshot, nil
+}
+
+func downloadFlixLatamYearPage(pageURL string) (string, error) {
+	request, err := http.NewRequest(http.MethodGet, pageURL, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", userAgent)
+
+	const attempts = 2
+	for attempt := 1; attempt <= attempts; attempt++ {
+		response, requestErr := httpClient.Do(request.Clone(request.Context()))
+		err = requestErr
+		if err == nil {
+			if response.StatusCode == http.StatusOK {
+				var body []byte
+				body, err = io.ReadAll(response.Body)
+				response.Body.Close()
+				if err == nil {
+					return string(body), nil
+				}
+			} else {
+				response.Body.Close()
+				err = fmt.Errorf("HTTP %d", response.StatusCode)
+				if response.StatusCode < 500 && response.StatusCode != http.StatusTooManyRequests {
+					return "", err
+				}
+			}
+		}
+		if attempt < attempts {
+			time.Sleep(time.Second)
+		}
+	}
+	return "", err
 }
 
 func mergeFlixLatestItems(current, incoming []flixLatestItem) []flixLatestItem {
@@ -377,6 +421,11 @@ func findJSONEntry(entries []repoCatalogEntry, slug, title, releaseDate string) 
 		}
 	}
 	return titleMatch
+}
+
+func (c *jsonCatalogIndex) hasSeasonFiles(seriesID int) bool {
+	paths, _ := filepath.Glob(filepath.Join(c.root, "series", strconv.Itoa(seriesID), "t*.json"))
+	return len(paths) > 0
 }
 
 func (c *jsonCatalogIndex) episodeExists(item flixLatestEpisode) bool {

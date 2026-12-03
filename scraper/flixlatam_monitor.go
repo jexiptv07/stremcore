@@ -271,7 +271,7 @@ func watcherEpisode(item flixWatcherItem) (flixLatestEpisode, bool) {
 	episode := item.Episode
 	itemURL := item.URL
 	if itemURL != "" {
-		if m := epURLRe.FindStringSubmatch(itemURL); len(m) == 4 {
+		if m := flixLatestEpisodeURLParts(itemURL); len(m) == 4 {
 			slug = htmlpkg.UnescapeString(m[1])
 			season, _ = strconv.Atoi(m[2])
 			episode, _ = strconv.Atoi(m[3])
@@ -358,7 +358,8 @@ func sectionBetween(s, start, end string) string {
 
 var (
 	articleBlockRe = regexp.MustCompile(`(?is)<article\b[^>]*>.*?</article>`)
-	epURLRe        = regexp.MustCompile(`(?i)https?://flixlatam\.com/serie/([^"']+)/temporada/(\d+)/capitulo/(\d+)`)
+	epURLRe        = regexp.MustCompile(`(?i)(?:https?://flixlatam\.com)?/serie/([^/"'#]+)/temporada/(\d+)/capitulo/(\d+)`)
+	epHashURLRe    = regexp.MustCompile(`(?i)(?:https?://flixlatam\.com)?/serie/([^/"'#]+)#s(\d+)-e(\d+)`)
 	movieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/pelicula/([^"']+)`)
 	serieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/serie/([^"']+)`)
 	h3Re           = regexp.MustCompile(`(?is)<h[23]\b[^>]*>(.*?)</h[23]>`)
@@ -367,11 +368,18 @@ var (
 	yearSpanRe     = regexp.MustCompile(`(?is)<span\b[^>]*>\s*((?:19|20)\d{2})\s*</span>`)
 )
 
+func flixLatestEpisodeURLParts(text string) []string {
+	if match := epURLRe.FindStringSubmatch(text); match != nil {
+		return match
+	}
+	return epHashURLRe.FindStringSubmatch(text)
+}
+
 func parseFlixLatestEpisodes(section string) []flixLatestEpisode {
 	seen := map[string]bool{}
 	var out []flixLatestEpisode
 	for _, art := range articleBlockRe.FindAllString(section, -1) {
-		m := epURLRe.FindStringSubmatch(art)
+		m := flixLatestEpisodeURLParts(art)
 		if len(m) != 4 {
 			continue
 		}
@@ -379,7 +387,7 @@ func parseFlixLatestEpisodes(section string) []flixLatestEpisode {
 		episode, _ := strconv.Atoi(m[3])
 		ep := flixLatestEpisode{
 			Slug:    htmlpkg.UnescapeString(m[1]),
-			URL:     m[0],
+			URL:     absoluteFlixLatamPlayerURL(m[0]),
 			Season:  season,
 			Episode: episode,
 			Title:   articleTitle(art),
