@@ -362,6 +362,7 @@ var (
 	movieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/pelicula/([^"']+)`)
 	serieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/serie/([^"']+)`)
 	h3Re           = regexp.MustCompile(`(?is)<h[23]\b[^>]*>(.*?)</h[23]>`)
+	flixOverviewRe = regexp.MustCompile(`(?is)<div\b[^>]*\bclass=["']wp-content["'][^>]*>\s*<p\b[^>]*>(.*?)</p>`)
 	imgSrcRe       = regexp.MustCompile(`(?is)<img\b[^>]*\bsrc=["']([^"']+)["']`)
 	yearSpanRe     = regexp.MustCompile(`(?is)<span\b[^>]*>\s*((?:19|20)\d{2})\s*</span>`)
 )
@@ -568,7 +569,7 @@ func enrichFlixPostFromDetail(post CvtPost, movie bool) CvtPost {
 	if title := stripTags(extractBetween(html, `<h1>`, `</h1>`)); title != "" {
 		post.Title = htmlpkg.UnescapeString(title)
 	}
-	if overview := stripTags(extractBetween(html, `<div class="wp-content"><p>`, `</p>`)); overview != "" {
+	if overview := strings.TrimSpace(stripTags(firstRegexpGroup(flixOverviewRe, html))); overview != "" {
 		post.Overview = htmlpkg.UnescapeString(overview)
 	}
 	if rating := stripTags(extractBetween(html, `<div class="rating-value">`, `</div>`)); rating != "" {
