@@ -1,10 +1,19 @@
-name: Actualizar catalogo SoloLatino
+name: Actualizar catalogo StremCore
 
 on:
   schedule:
     # Una vez al dia, a las 03:17 UTC.
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      source:
+        description: Fuente del catálogo
+        required: true
+        type: choice
+        default: flixlatam
+        options:
+          - flixlatam
+          - sololatino
 
 permissions:
   contents: write
@@ -27,7 +36,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Actualizar peliculas, series y episodios desde SoloLatino
+      - name: Configurar Go
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.source == 'flixlatam' }}
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: scraper/go.mod
+          cache-dependency-path: scraper/go.sum
+
+      - name: Compilar monitor FlixLatam
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.source == 'flixlatam' }}
+        working-directory: scraper
+        run: go build -trimpath -o "$RUNNER_TEMP/flixlatam-monitor" .
+
+      - name: Actualizar catálogo desde FlixLatam
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.source == 'flixlatam' }}
+        run: '"$RUNNER_TEMP/flixlatam-monitor" update-json --root "$GITHUB_WORKSPACE"'
+
+      - name: Actualizar catálogo desde SoloLatino
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.source == 'sololatino' }}
         run: python3 doc/update_sololatino_catalog.py --root "$GITHUB_WORKSPACE"
 
       - name: Regenerar paginas, busqueda y metadatos
@@ -42,10 +68,10 @@ jobs:
 
       - name: Publicar cambios
         run: |
-          git add -A -- movies series pages search meta.json
+          git add -A -- movies series pages search meta.json state
           if git diff --cached --quiet; then
             echo "No hay cambios para publicar"
             exit 0
           fi
-          git commit -m "update SoloLatino catalog"
+          git commit -m "update StremCore catalog"
           git push origin "HEAD:$FLIX_MONITOR_GIT_BRANCH"
