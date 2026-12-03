@@ -1,4 +1,4 @@
-name: Actualizar catalogo FlixLatam
+name: Actualizar catalogo SoloLatino
 
 on:
   schedule:
@@ -27,23 +27,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Configurar Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: scraper/go.mod
-          cache-dependency-path: scraper/go.sum
-
-      - name: Compilar monitor
-        working-directory: scraper
-        run: go build -trimpath -o "$RUNNER_TEMP/flixlatam-monitor" .
-
-      - name: Detectar novedades sin modificar
-        run: |
-          "$RUNNER_TEMP/flixlatam-monitor" update-json --root "$GITHUB_WORKSPACE" --dry-run
-
-      - name: Actualizar archivos JSON
-        run: |
-          "$RUNNER_TEMP/flixlatam-monitor" update-json --root "$GITHUB_WORKSPACE"
+      - name: Actualizar peliculas, series y episodios desde SoloLatino
+        run: python3 doc/update_sololatino_catalog.py --root "$GITHUB_WORKSPACE"
 
       - name: Regenerar paginas, busqueda y metadatos
         run: |
@@ -57,10 +42,10 @@ jobs:
 
       - name: Publicar cambios
         run: |
-          git add -A -- movies series pages search meta.json state
+          git add -A -- movies series pages search meta.json
           if git diff --cached --quiet; then
             echo "No hay cambios para publicar"
             exit 0
           fi
-          git commit -m "update latest flixlatam content"
+          git commit -m "update SoloLatino catalog"
           git push origin "HEAD:$FLIX_MONITOR_GIT_BRANCH"
