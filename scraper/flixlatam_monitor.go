@@ -361,7 +361,7 @@ var (
 	epURLRe        = regexp.MustCompile(`(?i)https?://flixlatam\.com/serie/([^"']+)/temporada/(\d+)/capitulo/(\d+)`)
 	movieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/pelicula/([^"']+)`)
 	serieURLRe     = regexp.MustCompile(`(?i)https?://flixlatam\.com/serie/([^"']+)`)
-	h3Re           = regexp.MustCompile(`(?is)<h3\b[^>]*>(.*?)</h3>`)
+	h3Re           = regexp.MustCompile(`(?is)<h[23]\b[^>]*>(.*?)</h[23]>`)
 	imgSrcRe       = regexp.MustCompile(`(?is)<img\b[^>]*\bsrc=["']([^"']+)["']`)
 	yearSpanRe     = regexp.MustCompile(`(?is)<span\b[^>]*>\s*((?:19|20)\d{2})\s*</span>`)
 )
